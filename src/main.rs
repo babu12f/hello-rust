@@ -1,5 +1,6 @@
 mod test;
 
+use actix_web::{web, App, HttpResponse, HttpServer};
 use hello_rust::Queue;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -10,11 +11,12 @@ use std::time::Duration;
 
 const CONTROL_SOCKET: &str = "./queue.sock";
 
-/// Demo only: simulates the real usage pattern without any web framework.
-/// - "nginx handler" = this main thread calling `queue.push(...)`
-/// - "forwarder" = a background thread looping on `queue.pop(...)`
-fn main() -> std::io::Result<()> {
-    // test::test();
+/// - nginx proxies requests to this process's HTTP server, which pushes each
+///   one onto the queue.
+/// - "forwarder" = a background thread looping on `queue.pop(...)` to send
+///   requests on to the real downstream server.
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
     let queue = Arc::new(Queue::open("./queue_data")?);
     println!("queue file: {}", queue.data_path().display());
 
@@ -48,7 +50,7 @@ fn main() -> std::io::Result<()> {
 
     let forwarder_queue = Arc::clone(&queue);
     let forwarder_paused = Arc::clone(&paused);
-    let forwarder = thread::spawn(move || loop {
+    thread::spawn(move || loop {
         if forwarder_paused.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(100));
             continue;
@@ -65,19 +67,26 @@ fn main() -> std::io::Result<()> {
         }
     });
 
-    for i in 0..5 {
-        let msg = format!("request-{i}");
-        println!("received <- {msg}");
-        queue.push(msg.as_bytes())?;
-        thread::sleep(Duration::from_millis(50));
-    }
+    let http_queue = Arc::clone(&queue);
+    println!("http server listening on 127.0.0.1:8080 (point nginx's upstream here)");
+    HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(Arc::clone(&http_queue)))
+            .default_service(web::route().to(receive_request))
+    })
+    .bind(("127.0.0.1", 8080))?
+    .run()
+    .await
+}
 
-    // Block here instead of returning, so the process (and the forwarder
-    // thread with it) keeps running until killed (Ctrl+C) — this stands in
-    // for a real web server's blocking accept loop on the main thread.
-    println!("push loop done; forwarder keeps running, Ctrl+C to stop");
-    forwarder.join().unwrap();
-    Ok(())
+async fn receive_request(queue: web::Data<Arc<Queue>>, body: web::Bytes) -> HttpResponse {
+    match queue.push(&body) {
+        Ok(()) => HttpResponse::Accepted().finish(),
+        Err(e) => {
+            eprintln!("push error: {e}");
+            HttpResponse::InternalServerError().finish()
+        }
+    }
 }
 
 fn handle_control_connection(stream: UnixStream, paused: Arc<AtomicBool>, queue: Arc<Queue>) {
