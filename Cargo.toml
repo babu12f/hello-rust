@@ -2,8 +2,14 @@
 name = "hello-rust"
 version = "0.1.0"
 edition = "2024"
+repository = "https://github.com/babu12f/hello-rust"
 
 [dependencies]
 actix-web = "4.25.2"
 reqwest = { version = "0.13.6", features = ["blocking"] }
 serde_json = "1.0.158"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
