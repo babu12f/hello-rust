@@ -85,13 +85,13 @@ async fn main() -> std::io::Result<()> {
     });
 
     let http_queue = Arc::clone(&queue);
-    println!("http server listening on 127.0.0.1:8080 (point nginx's upstream here)");
+    println!("http server listening on 127.0.0.1:9090 (point nginx's upstream here)");
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(Arc::clone(&http_queue)))
             .default_service(web::route().to(receive_request))
     })
-    .bind(("127.0.0.1", 8080))?
+    .bind(("127.0.0.1", 9090))?
     .run()
     .await
 }
